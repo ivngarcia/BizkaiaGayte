@@ -370,12 +370,13 @@
 
         .gallery-item img {
             width: 100%;
-            height: 130px;
+            height: 140px;
             object-fit: cover;
             border-radius: 4px;
             margin-bottom: 0.4rem;
             cursor: pointer;
             transition: transform 0.2s;
+            background: #eaeaea;
         }
 
         .gallery-item img:hover {
@@ -407,6 +408,41 @@
             border-radius: 6px;
             margin-bottom: 1rem;
             border: 1px dashed var(--primary);
+        }
+
+        /* CAJA DE PREVISUALIZACIÓN DE IMÁGENES EN FORMULARIOS DE ADMIN */
+        .img-preview-container {
+            display: none;
+            margin-top: 0.6rem;
+            padding: 0.6rem;
+            background: #f9fbf9;
+            border: 1px dashed var(--accent);
+            border-radius: 6px;
+            text-align: center;
+        }
+
+        .img-preview-container p {
+            font-size: 0.78rem;
+            color: var(--primary-dark);
+            font-weight: bold;
+            margin-bottom: 0.4rem;
+        }
+
+        .img-preview-container img {
+            width: 100%;
+            max-height: 180px;
+            object-fit: cover;
+            border-radius: 4px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+            cursor: pointer;
+        }
+
+        .img-preview-error {
+            display: none;
+            color: var(--danger);
+            font-size: 0.8rem;
+            font-weight: bold;
+            margin-top: 0.4rem;
         }
 
         /* MODAL LIGHTBOX PARA FOTOS */
@@ -871,7 +907,7 @@
                 <div id="section-admin" class="section-content">
                     <div id="admin-login-wrapper" class="admin-box">
                         <h2>Acceso Administrador</h2>
-                        <p style="margin-bottom: 1rem; color: var(--text-light);">Introduce la contraseña para gestionar las rutas y ver los datos de los asistentes.</p>
+                        <p style="margin-bottom: 1rem; color: var(--text-light);">Introduce la contraseña para gestionar las rutas, fotos y ver los datos de los asistentes.</p>
                         <div id="login-alert"></div>
                         <div class="form-group">
                             <label for="admin-pass">Contraseña</label>
@@ -950,10 +986,18 @@
                                 <label for="route-wikiloc">Enlace Wikiloc</label>
                                 <input type="url" id="route-wikiloc" placeholder="https://es.wikiloc.com/...">
                             </div>
+
+                            <!-- CAMPO DE FOTO DE RUTA CON PREVISUALIZACIÓN EN TIEMPO REAL -->
                             <div class="form-group">
-                                <label for="route-image">Foto para esta Ruta (URL Directa)</label>
-                                <input type="url" id="route-image" placeholder="Debe terminar en .jpg o .png">
+                                <label for="route-image">Foto para esta Ruta (URL Directa - Solo Admin)</label>
+                                <input type="url" id="route-image" placeholder="Pega aquí el enlace de la foto (.jpg, .png...)" oninput="updateImagePreview(this.value, 'route-img-preview-box', 'route-img-preview-el', 'route-img-preview-err')">
+                                <div id="route-img-preview-box" class="img-preview-container">
+                                    <p>👁️ Previsualización de la foto de la ruta (clic para ampliar):</p>
+                                    <img id="route-img-preview-el" src="" alt="Vista previa de ruta" onclick="openLightbox(this.src, 'Vista previa de la foto')">
+                                </div>
+                                <div id="route-img-preview-err" class="img-preview-error">⚠️ No se puede cargar la imagen. Verifica que el enlace sea directo a una foto.</div>
                             </div>
+
                             <div class="form-group">
                                 <label for="route-description">Descripción</label>
                                 <textarea id="route-description" rows="3" placeholder="Detalles de la ruta..."></textarea>
@@ -971,22 +1015,30 @@
             <!-- COLUMNA DERECHA: GALERÍA DE FOTOS -->
             <aside class="gallery-sidebar">
                 <h3>📸 Galería de Fotos</h3>
-                <p style="font-size: 0.8rem; color: var(--text-light); margin-bottom: 0.8rem;">Momentos en nuestras excursiones por Bizkaia.</p>
+                <p style="font-size: 0.8rem; color: var(--text-light); margin-bottom: 0.8rem;">Momentos en nuestras excursiones por Bizkaia (clic en cualquier foto para ampliarla).</p>
                 
+                <!-- PANEL DE SUBIDA DE FOTOS: EXCLUSIVO PARA EL ADMINISTRADOR -->
                 <div id="admin-gallery-controls" class="admin-gallery-controls">
-                    <p style="font-size: 0.8rem; font-weight: bold; color: var(--primary-dark); margin-bottom: 0.4rem;">Panel Admin: Añadir Foto</p>
+                    <p style="font-size: 0.85rem; font-weight: bold; color: var(--primary-dark); margin-bottom: 0.5rem;">🔒 Panel Admin: Subir Foto</p>
                     <div class="form-group" style="margin-bottom: 0.5rem;">
-                        <input type="text" id="gallery-photo-title" placeholder="Título de la foto" style="font-size: 0.85rem; padding: 0.4rem;">
+                        <input type="text" id="gallery-photo-title" placeholder="Título o comentario de la foto" style="font-size: 0.85rem; padding: 0.45rem;">
                     </div>
                     <div class="form-group" style="margin-bottom: 0.5rem;">
-                        <select id="gallery-route-select" style="font-size: 0.85rem; padding: 0.4rem;">
+                        <select id="gallery-route-select" style="font-size: 0.85rem; padding: 0.45rem;">
                             <option value="">-- Seleccionar Ruta Asociada --</option>
                         </select>
                     </div>
                     <div class="form-group" style="margin-bottom: 0.5rem;">
-                        <input type="url" id="gallery-photo-url" placeholder="URL de la imagen (.jpg)" style="font-size: 0.85rem; padding: 0.4rem;">
+                        <input type="url" id="gallery-photo-url" placeholder="URL directa de la foto (.jpg, .png)" style="font-size: 0.85rem; padding: 0.45rem;" oninput="updateImagePreview(this.value, 'gallery-img-preview-box', 'gallery-img-preview-el', 'gallery-img-preview-err')">
+                        
+                        <!-- PREVISUALIZACIÓN DE LA FOTO ANTES DE PUBLICAR EN GALERÍA -->
+                        <div id="gallery-img-preview-box" class="img-preview-container">
+                            <p>👁️ Vista previa antes de publicar:</p>
+                            <img id="gallery-img-preview-el" src="" alt="Vista previa galería" onclick="openLightbox(this.src, 'Vista previa')">
+                        </div>
+                        <div id="gallery-img-preview-err" class="img-preview-error">⚠️ El enlace no parece ser una imagen válida.</div>
                     </div>
-                    <button class="btn btn-small" style="width: 100%; font-size: 0.8rem;" onclick="addGalleryPhoto()">Publicar Foto</button>
+                    <button class="btn btn-small" style="width: 100%; font-size: 0.85rem; margin-top: 0.3rem;" onclick="addGalleryPhoto()">📤 Publicar Foto en Galería</button>
                 </div>
 
                 <div id="public-gallery-list"></div>
@@ -1140,6 +1192,33 @@
         let isAdminLoggedIn = localStorage.getItem('admin_logged') === 'true';
         let currentCalendarDate = new Date();
 
+        /* FUNCIÓN DE PREVISUALIZACIÓN DE IMÁGENES EN TIEMPO REAL PARA EL ADMIN */
+        function updateImagePreview(url, boxId, imgId, errId) {
+            const box = document.getElementById(boxId);
+            const img = document.getElementById(imgId);
+            const err = document.getElementById(errId);
+            const cleanUrl = (url || '').trim();
+
+            if (!cleanUrl) {
+                box.style.display = 'none';
+                err.style.display = 'none';
+                img.src = '';
+                return;
+            }
+
+            img.onload = function() {
+                box.style.display = 'block';
+                err.style.display = 'none';
+            };
+
+            img.onerror = function() {
+                box.style.display = 'none';
+                err.style.display = 'block';
+            };
+
+            img.src = cleanUrl;
+        }
+
         window.addEventListener('DOMContentLoaded', () => {
             localStorage.removeItem('club_routes');
 
@@ -1170,6 +1249,7 @@
                         delete data.id;
                         clubGallery.push({ id: doc.id, ...data });
                     });
+                    clubGallery.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
                     renderGallery();
                 }, (error) => {
                     console.error("Error leyendo galería de Firebase:", error);
@@ -1335,8 +1415,9 @@
         }
 
         function openLightbox(url, caption) {
+            if (!url) return;
             document.getElementById('lightbox-img').src = url;
-            document.getElementById('lightbox-caption').innerText = caption;
+            document.getElementById('lightbox-caption').innerText = caption || '';
             document.getElementById('lightbox-modal').classList.add('open');
         }
 
@@ -1432,25 +1513,33 @@
             container.innerHTML = clubGallery.map(photo => {
                 const routeObj = routes.find(r => r.id === photo.routeId);
                 const routeName = routeObj ? routeObj.title : 'Ruta general';
+                const safeTitle = (photo.title || '').replace(/'/g, "\\'");
+                const safeRouteName = (routeName || '').replace(/'/g, "\\'");
 
                 return `
                     <div class="gallery-item">
-                        <img src="${photo.url}" alt="Foto galería" onerror="this.style.display='none'" onclick="openLightbox('${photo.url}', '${photo.title} (${routeName})')">
+                        <img src="${photo.url}" alt="Foto galería" onerror="this.style.display='none'" onclick="openLightbox('${photo.url}', '${safeTitle} (${safeRouteName})')">
                         <span class="gallery-route-tag">📍 ${routeName}</span>
                         <p>${photo.title}</p>
-                        ${isAdminLoggedIn ? `<button class="btn btn-small btn-danger" style="width: 100%; font-size: 0.7rem; padding: 0.2rem;" onclick="deleteGalleryPhoto('${photo.id}')">Eliminar Foto</button>` : ''}
+                        ${isAdminLoggedIn ? `<button class="btn btn-small btn-danger" style="width: 100%; font-size: 0.75rem; padding: 0.25rem; margin-top: 0.3rem;" onclick="deleteGalleryPhoto('${photo.id}')">🗑️ Eliminar Foto (Admin)</button>` : ''}
                     </div>
                 `;
             }).join('');
         }
 
+        /* SOLO EL ADMINISTRADOR PUEDE SUBIR FOTOS A LA GALERÍA */
         function addGalleryPhoto() {
+            if (!isAdminLoggedIn) {
+                alert('Acceso denegado: Solo el administrador puede subir fotos.');
+                return;
+            }
+
             const title = document.getElementById('gallery-photo-title').value.trim();
             const routeId = document.getElementById('gallery-route-select').value;
             const url = document.getElementById('gallery-photo-url').value.trim();
 
             if (!title || !url) {
-                alert('Introduce el título y la URL de la foto.');
+                alert('Introduce el título y pega la URL de la foto.');
                 return;
             }
 
@@ -1461,23 +1550,39 @@
                 createdAt: Date.now()
             };
 
+            const resetGalleryInputs = () => {
+                document.getElementById('gallery-photo-title').value = '';
+                document.getElementById('gallery-photo-url').value = '';
+                updateImagePreview('', 'gallery-img-preview-box', 'gallery-img-preview-el', 'gallery-img-preview-err');
+            };
+
             if (useCloud) {
-                db.collection("gallery").add(newPhoto);
+                db.collection("gallery").add(newPhoto).then(() => {
+                    resetGalleryInputs();
+                }).catch(err => {
+                    alert("Error al subir la foto: " + err.message);
+                });
             } else {
                 newPhoto.id = 'photo_' + Date.now();
-                clubGallery.push(newPhoto);
+                clubGallery.unshift(newPhoto);
                 localStorage.setItem('club_gallery', JSON.stringify(clubGallery));
+                resetGalleryInputs();
                 renderGallery();
             }
-
-            document.getElementById('gallery-photo-title').value = '';
-            document.getElementById('gallery-photo-url').value = '';
         }
 
+        /* SOLO EL ADMINISTRADOR PUEDE ELIMINAR FOTOS DE LA GALERÍA */
         function deleteGalleryPhoto(id) {
-            if (confirm('¿Eliminar esta foto de la galería?')) {
+            if (!isAdminLoggedIn) {
+                alert('Acceso denegado: Solo el administrador puede eliminar fotos.');
+                return;
+            }
+
+            if (confirm('¿Estás seguro de que quieres eliminar esta foto de la galería?')) {
                 if (useCloud) {
-                    db.collection("gallery").doc(id).delete();
+                    db.collection("gallery").doc(id).delete().catch(err => {
+                        alert("Error al eliminar la foto: " + err.message);
+                    });
                 } else {
                     clubGallery = clubGallery.filter(p => p.id !== id);
                     localStorage.setItem('club_gallery', JSON.stringify(clubGallery));
@@ -1535,11 +1640,12 @@
                 let myRegId = myRegistrations[route.id];
                 let myParticipantObj = myRegId ? participantsList.find(p => p.id === myRegId) : null;
                 let regButtonText = myParticipantObj ? '⚙️ Editar mi inscripción / Darse de baja' : 'Inscribirse';
+                let safeTitle = (route.title || '').replace(/'/g, "\\'");
 
                 return `
                     <div class="card" id="card-${route.id}">
                         <div>
-                            ${route.image ? `<img src="${route.image}" class="card-image" alt="Foto de ruta" onerror="this.style.display='none'" onclick="openLightbox('${route.image}', '${route.title}')">` : ''}
+                            ${route.image ? `<img src="${route.image}" class="card-image" alt="Foto de ruta" onerror="this.style.display='none'" onclick="openLightbox('${route.image}', '${safeTitle}')">` : ''}
                             <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 0.5rem; gap: 0.5rem;">
                                 <h3>${route.title}</h3>
                                 <span class="badge ${getBadgeClass(route.difficulty)}">${route.difficulty}</span>
@@ -1571,7 +1677,7 @@
                             <button class="btn" style="width: 100%; margin-bottom: 0.5rem; ${myParticipantObj ? 'background-color: var(--info);' : ''}" onclick="openRegisterModal('${route.id}')">
                                 ${regButtonText}
                             </button>
-                            <button class="btn btn-whatsapp" onclick="shareOnWhatsApp('${route.id}', '${(route.title || '').replace(/'/g, "\\'")}', '${route.date}', '${(route.coffee || '').replace(/'/g, "\\'")}', '${(route.meeting || '').replace(/'/g, "\\'")}', '${route.distance || ''}', '${route.elevation || ''}', '${weatherDisplay.replace(/'/g, "\\'")}', '${route.wikiloc || ''}')">
+                            <button class="btn btn-whatsapp" onclick="shareOnWhatsApp('${route.id}', '${safeTitle}', '${route.date}', '${(route.coffee || '').replace(/'/g, "\\'")}', '${(route.meeting || '').replace(/'/g, "\\'")}', '${route.distance || ''}', '${route.elevation || ''}', '${weatherDisplay.replace(/'/g, "\\'")}', '${route.wikiloc || ''}')">
                                 💬 Compartir por WhatsApp
                             </button>
                             
@@ -1610,11 +1716,12 @@
 
                 let participantsList = route.participants || [];
                 let confirmedCount = participantsList.filter(p => p.status === 'confirmed').length;
+                let safeTitle = (route.title || '').replace(/'/g, "\\'");
 
                 return `
                     <div class="card" id="card-${route.id}" style="border-top-color: #78909c;">
                         <div>
-                            ${route.image ? `<img src="${route.image}" class="card-image" alt="Foto de ruta" onerror="this.style.display='none'" onclick="openLightbox('${route.image}', '${route.title}')">` : ''}
+                            ${route.image ? `<img src="${route.image}" class="card-image" alt="Foto de ruta" onerror="this.style.display='none'" onclick="openLightbox('${route.image}', '${safeTitle}')">` : ''}
                             <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 0.5rem; gap: 0.5rem;">
                                 <h3>${route.title}</h3>
                                 <span class="badge" style="background-color: #eceff1; color: #455a64;">Realizada</span>
@@ -1632,7 +1739,7 @@
                         </div>
 
                         <div>
-                            <button class="btn btn-whatsapp" style="margin-bottom: 0.5rem;" onclick="shareOnWhatsApp('${route.id}', '${(route.title || '').replace(/'/g, "\\'")}', '${route.date}', '${(route.coffee || '').replace(/'/g, "\\'")}', '${(route.meeting || '').replace(/'/g, "\\'")}', '${route.distance || ''}', '${route.elevation || ''}', '${weatherDisplay.replace(/'/g, "\\'")}', '${route.wikiloc || ''}')">
+                            <button class="btn btn-whatsapp" style="margin-bottom: 0.5rem;" onclick="shareOnWhatsApp('${route.id}', '${safeTitle}', '${route.date}', '${(route.coffee || '').replace(/'/g, "\\'")}', '${(route.meeting || '').replace(/'/g, "\\'")}', '${route.distance || ''}', '${route.elevation || ''}', '${weatherDisplay.replace(/'/g, "\\'")}', '${route.wikiloc || ''}')">
                                 💬 Compartir por WhatsApp
                             </button>
 
@@ -1713,8 +1820,6 @@
             if (!currentRoute) return;
 
             let participantsList = [...(currentRoute.participants || [])];
-            
-            // Confirmación automática SI marca seguro; si NO marca seguro, queda como No Confirmada ('pending')
             const autoStatus = insurance ? 'confirmed' : 'pending';
 
             let participantObj;
@@ -1833,6 +1938,8 @@
         }
 
         function saveRoute() {
+            if (!isAdminLoggedIn) return;
+
             const editId = document.getElementById('edit-route-id').value;
             const title = document.getElementById('route-title').value.trim();
             const date = document.getElementById('route-date').value;
@@ -1913,6 +2020,7 @@
             document.getElementById('route-weather-temp').value = '';
             document.getElementById('route-wikiloc').value = '';
             document.getElementById('route-image').value = '';
+            updateImagePreview('', 'route-img-preview-box', 'route-img-preview-el', 'route-img-preview-err');
             document.getElementById('route-description').value = '';
             document.getElementById('form-title').innerText = 'Programar Nueva Ruta';
             document.getElementById('save-route-btn').innerText = 'Guardar Ruta';
@@ -1921,6 +2029,7 @@
         }
 
         function editRoute(id) {
+            if (!isAdminLoggedIn) return;
             const route = routes.find(r => r.id === id);
             if (route) {
                 document.getElementById('edit-route-id').value = route.id;
@@ -1935,6 +2044,7 @@
                 document.getElementById('route-weather-temp').value = route.weatherTemp || '';
                 document.getElementById('route-wikiloc').value = route.wikiloc || '';
                 document.getElementById('route-image').value = route.image || '';
+                updateImagePreview(route.image || '', 'route-img-preview-box', 'route-img-preview-el', 'route-img-preview-err');
                 document.getElementById('route-description').value = route.description || '';
                 
                 document.getElementById('form-title').innerText = '✏️ Editar Ruta: ' + route.title;
@@ -1946,6 +2056,7 @@
         }
 
         async function deleteRoute(id) {
+            if (!isAdminLoggedIn) return;
             if (!confirm('¿Estás seguro de que quieres eliminar esta ruta definitivamente?')) return;
             try {
                 if (useCloud) {
@@ -1961,6 +2072,7 @@
         }
 
         async function clearAllRoutes() {
+            if (!isAdminLoggedIn) return;
             if (!confirm('⚠️ ¿Estás seguro de que quieres BORRAR TODAS LAS RUTAS y dejar la web completamente limpia desde cero?')) return;
             try {
                 if (useCloud) {
@@ -1993,11 +2105,12 @@
             container.innerHTML = routes.map(route => {
                 let isPast = new Date(route.date) < now;
                 let participantsList = route.participants || [];
+                let safeTitle = (route.title || '').replace(/'/g, "\\'");
 
                 return `
                     <div class="card" style="border-top-color: ${isPast ? '#78909c' : 'var(--primary)'};">
                         <div>
-                            ${route.image ? `<img src="${route.image}" class="card-image" alt="Foto de ruta" onerror="this.style.display='none'" onclick="openLightbox('${route.image}', '${route.title}')">` : ''}
+                            ${route.image ? `<img src="${route.image}" class="card-image" alt="Foto de ruta" onerror="this.style.display='none'" onclick="openLightbox('${route.image}', '${safeTitle}')">` : ''}
                             <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 0.5rem; gap: 0.5rem;">
                                 <h3>${route.title}</h3>
                                 <span class="badge ${isPast ? '' : getBadgeClass(route.difficulty)}" style="${isPast ? 'background:#eceff1;color:#455a64;' : ''}">
@@ -2068,6 +2181,7 @@
         }
 
         function changeParticipantStatus(routeId, participantId, newStatus) {
+            if (!isAdminLoggedIn) return;
             const route = routes.find(r => r.id === routeId);
             if (route && route.participants) {
                 const part = route.participants.find(p => p.id === participantId);
@@ -2079,6 +2193,7 @@
         }
 
         function toggleParticipantInsurance(routeId, participantId, hasInsurance) {
+            if (!isAdminLoggedIn) return;
             const route = routes.find(r => r.id === routeId);
             if (route && route.participants) {
                 const part = route.participants.find(p => p.id === participantId);
@@ -2091,6 +2206,7 @@
         }
 
         function removeParticipant(routeId, participantId) {
+            if (!isAdminLoggedIn) return;
             if (confirm('¿Eliminar asistente?')) {
                 const route = routes.find(r => r.id === routeId);
                 if (route && route.participants) {
@@ -2114,6 +2230,7 @@
         }
 
         function openAdminParticipantModal(routeId) {
+            if (!isAdminLoggedIn) return;
             document.getElementById('admin-target-route-id').value = routeId;
             document.getElementById('admin-part-name').value = '';
             document.getElementById('admin-part-phone').value = '';
@@ -2127,6 +2244,7 @@
         }
 
         function adminSaveParticipant() {
+            if (!isAdminLoggedIn) return;
             const routeId = document.getElementById('admin-target-route-id').value;
             const name = document.getElementById('admin-part-name').value.trim();
             const phone = document.getElementById('admin-part-phone').value.trim();
