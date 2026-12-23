@@ -21,6 +21,7 @@
 
     <!-- SDKs DE FIREBASE (COMPATIBLES) -->
     <script src="https://www.gstatic.com/firebasejs/10.9.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.9.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.9.0/firebase-firestore-compat.js"></script>
 
     <style>
@@ -907,8 +908,12 @@
                 <div id="section-admin" class="section-content">
                     <div id="admin-login-wrapper" class="admin-box">
                         <h2>Acceso Administrador</h2>
-                        <p style="margin-bottom: 1rem; color: var(--text-light);">Introduce la contraseña para gestionar las rutas, fotos y ver los datos de los asistentes.</p>
+                        <p style="margin-bottom: 1rem; color: var(--text-light);">Introduce tu correo y contraseña de administrador para gestionar las rutas, fotos y ver los datos de los asistentes.</p>
                         <div id="login-alert"></div>
+                        <div class="form-group">
+                            <label for="admin-email">Correo del administrador</label>
+                            <input type="email" id="admin-email" placeholder="tu@correo.com" onkeydown="if(event.key==='Enter') loginAdmin()">
+                        </div>
                         <div class="form-group">
                             <label for="admin-pass">Contraseña</label>
                             <input type="password" id="admin-pass" placeholder="Contraseña de admin" onkeydown="if(event.key==='Enter') loginAdmin()">
@@ -1177,20 +1182,81 @@
         };
 
         let db = null;
+        let auth = null;
         let useCloud = false;
 
         try {
             firebase.initializeApp(firebaseConfig);
             db = firebase.firestore();
+            auth = firebase.auth();
             useCloud = true;
         } catch (err) {
             console.warn("Error conectando con Firebase. Usando almacenamiento local:", err);
         }
 
+        // UID del usuario administrador de Firebase Authentication.
+        // Es un identificador, NO un secreto: conocerlo no permite entrar.
+        // Se obtiene en la consola de Firebase (Authentication > Users) tras
+        // crear el usuario administrador. Debe coincidir con el UID de
+        // firestore.rules. Hasta que se ponga el UID real, nadie es admin.
+        const ADMIN_UID = 'zMGfFJSaEtMPUq32blABDvCKoYH2';
+
         let routes = [];
         let clubGallery = [];
-        let isAdminLoggedIn = localStorage.getItem('admin_logged') === 'true';
+        // Apuntes públicos (sin nombre ni teléfono) por ruta, desde Firestore.
+        let routeSignups = {};
+        // Datos de contacto privados (nombre y teléfono) por ruta, solo admin.
+        let routeContacts = {};
+        let signupListeners = {};
+        let contactsListeners = {};
+        let isAdminLoggedIn = false;
+        let currentUser = null;
+        let myUid = null;
+        let authReady = false;
         let currentCalendarDate = new Date();
+
+        // Sesión de Firebase Authentication. Los visitantes entran de forma
+        // anónima: su UID identifica sus inscripciones y les permite editar
+        // solo las suyas. El administrador entra con correo y contraseña.
+        if (useCloud && auth) {
+            auth.onAuthStateChanged((user) => {
+                currentUser = user || null;
+                myUid = user ? user.uid : null;
+                authReady = !!user;
+                isAdminLoggedIn = !!(user && user.uid === ADMIN_UID);
+                if (!user) {
+                    // Sin sesión: recuperar la sesión anónima (también tras
+                    // cerrar sesión el administrador).
+                    auth.signInAnonymously().catch((err) => {
+                        console.warn('No se pudo iniciar sesión anónima. Revisa que el proveedor Anónimo esté activado en la consola de Firebase:', err);
+                    });
+                }
+                refreshAuthUI();
+            });
+        }
+
+        // Muestra el panel de admin solo con sesión de administrador activa;
+        // en cualquier otro caso muestra el formulario de acceso.
+        function refreshAuthUI() {
+            const loginWrapper = document.getElementById('admin-login-wrapper');
+            const panelContent = document.getElementById('admin-panel-content');
+            const galleryControls = document.getElementById('admin-gallery-controls');
+            if (!loginWrapper || !panelContent || !galleryControls) return;
+            if (isAdminLoggedIn) {
+                showAdminPanelContent();
+                renderAdminRoutesList();
+            } else {
+                detachAllContactsListeners();
+                routeContacts = {};
+                loginWrapper.style.display = 'block';
+                panelContent.style.display = 'none';
+                galleryControls.style.display = 'none';
+            }
+            if (document.readyState !== 'loading') {
+                renderAll();
+                renderGallery();
+            }
+        }
 
         /* FUNCIÓN DE PREVISUALIZACIÓN DE IMÁGENES EN TIEMPO REAL PARA EL ADMIN */
         function updateImagePreview(url, boxId, imgId, errId) {
@@ -1234,6 +1300,7 @@
                         routes.push({ id: doc.id, ...data });
                     });
                     routes.sort((a, b) => new Date(a.date) - new Date(b.date));
+                    syncSignupListeners();
                     renderAll();
                     renderCalendar();
                     updateRouteSelectOptions();
@@ -1258,9 +1325,7 @@
                 cargarDesdeLocalStorage();
             }
 
-            if (isAdminLoggedIn) {
-                showAdminPanelContent();
-            }
+            refreshAuthUI();
 
             if (targetRouteId) {
                 setTimeout(() => {
@@ -1283,6 +1348,87 @@
             renderCalendar();
             renderGallery();
             updateRouteSelectOptions();
+        }
+
+        // Apuntes de una ruta. En la nube vienen de la subcolección pública
+        // "signups" (sin nombre ni teléfono); sin nube, del array local.
+        function getRouteSignups(route) {
+            if (useCloud) return routeSignups[route.id] || [];
+            return route.participants || [];
+        }
+
+        // Datos de contacto de un apunte (nombre y teléfono). En la nube
+        // vienen de la subcolección privada "contacts"; sin nube, del array
+        // local, que vive solo en el navegador del visitante.
+        function getRouteContact(routeId, signupId) {
+            if (useCloud) {
+                const list = routeContacts[routeId] || [];
+                return list.find(c => c.id === signupId) || null;
+            }
+            const route = routes.find(r => r.id === routeId);
+            if (route && route.participants) return route.participants.find(p => p.id === signupId) || null;
+            return null;
+        }
+
+        // Escucha los apuntes públicos de cada ruta para calcular en vivo
+        // los contadores de asistentes y las plazas de coche.
+        function syncSignupListeners() {
+            if (!useCloud) return;
+            const ids = new Set(routes.map(r => r.id));
+            Object.keys(signupListeners).forEach(id => {
+                if (!ids.has(id)) {
+                    signupListeners[id]();
+                    delete signupListeners[id];
+                    delete routeSignups[id];
+                }
+            });
+            ids.forEach(id => {
+                if (signupListeners[id]) return;
+                signupListeners[id] = db.collection('routes').doc(id).collection('signups')
+                    .onSnapshot((snapshot) => {
+                        routeSignups[id] = [];
+                        snapshot.forEach(doc => {
+                            const data = doc.data();
+                            routeSignups[id].push({ id: doc.id, ...data });
+                        });
+                        renderAll();
+                    }, (error) => {
+                        console.error('Error leyendo inscripciones:', error);
+                    });
+            });
+        }
+
+        // Escucha los contactos privados de una ruta (solo administrador).
+        function ensureContactsListener(routeId) {
+            if (!useCloud || !isAdminLoggedIn || contactsListeners[routeId]) return;
+            contactsListeners[routeId] = db.collection('routes').doc(routeId).collection('contacts')
+                .onSnapshot((snapshot) => {
+                    routeContacts[routeId] = [];
+                    snapshot.forEach(doc => {
+                        const data = doc.data();
+                        routeContacts[routeId].push({ id: doc.id, ...data });
+                    });
+                    renderAdminRoutesList();
+                }, (error) => {
+                    console.error('Error leyendo contactos:', error);
+                });
+        }
+
+        function detachAllContactsListeners() {
+            Object.keys(contactsListeners).forEach(id => {
+                contactsListeners[id]();
+                delete contactsListeners[id];
+            });
+        }
+
+        // Reclama un apunte migrado: le pone como dueño el UID anónimo del
+        // visitante, para que a partir de ahí solo él pueda editarlo o
+        // borrarlo. Solo funciona si el apunte aún no tiene dueño.
+        async function claimMySignup(routeId, signupId) {
+            const signupRef = db.collection('routes').doc(routeId).collection('signups').doc(signupId);
+            const contactRef = db.collection('routes').doc(routeId).collection('contacts').doc(signupId);
+            await signupRef.set({ ownerUid: myUid }, { merge: true });
+            await contactRef.set({ ownerUid: myUid }, { merge: true });
         }
 
         function switchTab(tabId) {
@@ -1632,7 +1778,7 @@
                     weatherDisplay = `${icons} ${tempFormatted}`.trim();
                 }
 
-                let participantsList = route.participants || [];
+                let participantsList = getRouteSignups(route);
                 let activeParticipants = participantsList.filter(p => p.status !== 'denied');
                 let confirmedCount = participantsList.filter(p => p.status === 'confirmed').length;
                 let totalCarSeats = participantsList.reduce((acc, p) => acc + (p.hasCar && p.status !== 'denied' ? (parseInt(p.carSeats) || 0) : 0), 0);
@@ -1714,7 +1860,7 @@
                     weatherDisplay = `${icons} ${tempFormatted}`.trim();
                 }
 
-                let participantsList = route.participants || [];
+                let participantsList = getRouteSignups(route);
                 let confirmedCount = participantsList.filter(p => p.status === 'confirmed').length;
                 let safeTitle = (route.title || '').replace(/'/g, "\\'");
 
@@ -1760,13 +1906,28 @@
             const route = routes.find(r => r.id === routeId);
             const myRegistrations = JSON.parse(localStorage.getItem('gayte_my_registrations') || '{}');
             const myRegId = myRegistrations[routeId];
-            const existingParticipant = route && route.participants ? route.participants.find(p => p.id === myRegId) : null;
+            const existingParticipant = route ? getRouteSignups(route).find(p => p.id === myRegId) || null : null;
 
             if (existingParticipant) {
                 document.getElementById('modal-main-title').innerText = 'Gestionar mi Inscripción';
                 document.getElementById('existing-participant-id').value = existingParticipant.id;
-                document.getElementById('participant-name').value = existingParticipant.name || '';
-                document.getElementById('participant-phone').value = existingParticipant.phone || '';
+                const existingContact = getRouteContact(routeId, existingParticipant.id);
+                document.getElementById('participant-name').value = (existingContact && existingContact.name) || existingParticipant.name || '';
+                document.getElementById('participant-phone').value = (existingContact && existingContact.phone) || existingParticipant.phone || '';
+                // En la nube, el nombre y el teléfono viven en el documento
+                // privado; el dueño puede leer el suyo para rellenar el
+                // formulario. Si no está cargado, se busca directamente.
+                if (useCloud && !existingContact) {
+                    db.collection('routes').doc(routeId).collection('contacts').doc(existingParticipant.id).get()
+                        .then(doc => {
+                            if (doc.exists) {
+                                const c = doc.data();
+                                document.getElementById('participant-name').value = c.name || '';
+                                document.getElementById('participant-phone').value = c.phone || '';
+                            }
+                        })
+                        .catch(() => {});
+                }
                 document.getElementById('participant-insurance').checked = !!existingParticipant.insurance;
                 document.getElementById('participant-has-car').checked = !!existingParticipant.hasCar;
                 document.getElementById('participant-car-seats').value = existingParticipant.carSeats || 3;
@@ -1819,35 +1980,7 @@
             const currentRoute = routes.find(r => r.id === routeId);
             if (!currentRoute) return;
 
-            let participantsList = [...(currentRoute.participants || [])];
             const autoStatus = insurance ? 'confirmed' : 'pending';
-
-            let participantObj;
-            if (existingId) {
-                participantsList = participantsList.map(p => {
-                    if (p.id === existingId) {
-                        participantObj = { ...p, name, phone, insurance, hasCar, carSeats, carZone, status: autoStatus };
-                        return participantObj;
-                    }
-                    return p;
-                });
-            } else {
-                participantObj = {
-                    id: 'p_' + Date.now(),
-                    name,
-                    phone,
-                    status: autoStatus,
-                    insurance,
-                    hasCar,
-                    carSeats,
-                    carZone
-                };
-                participantsList.push(participantObj);
-
-                let myRegistrations = JSON.parse(localStorage.getItem('gayte_my_registrations') || '{}');
-                myRegistrations[routeId] = participantObj.id;
-                localStorage.setItem('gayte_my_registrations', JSON.stringify(myRegistrations));
-            }
 
             const showFinalAlert = () => {
                 closeRegisterModal();
@@ -1859,12 +1992,71 @@
             };
 
             if (useCloud) {
-                db.collection("routes").doc(routeId).update({
-                    participants: participantsList
-                }).then(showFinalAlert).catch(err => {
+                if (!myUid) {
+                    document.getElementById('modal-alert').innerHTML = `<div class="alert alert-error">Aún se está preparando la conexión segura. Espera unos segundos e inténtalo de nuevo.</div>`;
+                    return;
+                }
+
+                const signupId = existingId || ('p_' + Date.now());
+                const signupRef = db.collection('routes').doc(routeId).collection('signups').doc(signupId);
+                const contactRef = db.collection('routes').doc(routeId).collection('contacts').doc(signupId);
+
+                // Un apunte migrado aún no tiene dueño: se reclama antes de
+                // escribir, para que a partir de ahí solo lo edite su dueño.
+                const existing = existingId ? getRouteSignups(currentRoute).find(p => p.id === existingId) || null : null;
+                const claimIfNeeded = (existing && !existing.ownerUid)
+                    ? claimMySignup(routeId, signupId)
+                    : Promise.resolve();
+
+                claimIfNeeded.then(() => {
+                    const batch = db.batch();
+                    if (existingId) {
+                        batch.set(signupRef, { ownerUid: myUid, status: autoStatus, insurance, hasCar, carSeats, carZone }, { merge: true });
+                    } else {
+                        batch.set(signupRef, { ownerUid: myUid, status: autoStatus, insurance, hasCar, carSeats, carZone, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+                    }
+                    // Nombre y teléfono van solo al documento privado.
+                    batch.set(contactRef, { ownerUid: myUid, name, phone }, { merge: true });
+                    return batch.commit();
+                }).then(() => {
+                    if (!existingId) {
+                        let myRegistrations = JSON.parse(localStorage.getItem('gayte_my_registrations') || '{}');
+                        myRegistrations[routeId] = signupId;
+                        localStorage.setItem('gayte_my_registrations', JSON.stringify(myRegistrations));
+                    }
+                    showFinalAlert();
+                }).catch(err => {
                     alert('Error enviando inscripción: ' + err.message);
                 });
             } else {
+                let participantsList = [...(currentRoute.participants || [])];
+                let participantObj;
+                if (existingId) {
+                    participantsList = participantsList.map(p => {
+                        if (p.id === existingId) {
+                            participantObj = { ...p, name, phone, insurance, hasCar, carSeats, carZone, status: autoStatus };
+                            return participantObj;
+                        }
+                        return p;
+                    });
+                } else {
+                    participantObj = {
+                        id: 'p_' + Date.now(),
+                        name,
+                        phone,
+                        status: autoStatus,
+                        insurance,
+                        hasCar,
+                        carSeats,
+                        carZone
+                    };
+                    participantsList.push(participantObj);
+
+                    let myRegistrations = JSON.parse(localStorage.getItem('gayte_my_registrations') || '{}');
+                    myRegistrations[routeId] = participantObj.id;
+                    localStorage.setItem('gayte_my_registrations', JSON.stringify(myRegistrations));
+                }
+
                 currentRoute.participants = participantsList;
                 localStorage.setItem('club_routes', JSON.stringify(routes));
                 renderAll();
@@ -1879,55 +2071,77 @@
             if (!confirm('¿Estás seguro de que quieres cancelar tu asistencia y darte de baja de la ruta?')) return;
 
             const currentRoute = routes.find(r => r.id === routeId);
-            if (currentRoute && currentRoute.participants) {
-                const updatedList = currentRoute.participants.filter(p => p.id !== existingId);
+            if (!currentRoute) return;
 
+            const finishLocalCleanup = () => {
                 let myRegistrations = JSON.parse(localStorage.getItem('gayte_my_registrations') || '{}');
                 delete myRegistrations[routeId];
                 localStorage.setItem('gayte_my_registrations', JSON.stringify(myRegistrations));
+            };
 
-                if (useCloud) {
-                    db.collection("routes").doc(routeId).update({
-                        participants: updatedList
-                    }).then(() => {
-                        closeRegisterModal();
-                        alert('Has cancelado tu asistencia y te has dado de baja correctamente.');
-                    }).catch(err => {
-                        alert('Error al dar de baja: ' + err.message);
-                    });
-                } else {
-                    currentRoute.participants = updatedList;
+            if (useCloud) {
+                if (!myUid) {
+                    alert('Aún se está preparando la conexión segura. Espera unos segundos e inténtalo de nuevo.');
+                    return;
+                }
+                const signupRef = db.collection('routes').doc(routeId).collection('signups').doc(existingId);
+                const contactRef = db.collection('routes').doc(routeId).collection('contacts').doc(existingId);
+                const existing = getRouteSignups(currentRoute).find(p => p.id === existingId) || null;
+                const claimIfNeeded = (existing && !existing.ownerUid)
+                    ? claimMySignup(routeId, existingId)
+                    : Promise.resolve();
+                claimIfNeeded.then(() => {
+                    const batch = db.batch();
+                    batch.delete(signupRef);
+                    batch.delete(contactRef);
+                    return batch.commit();
+                }).then(() => {
+                    finishLocalCleanup();
+                    closeRegisterModal();
+                    alert('Has cancelado tu asistencia y te has dado de baja correctamente.');
+                }).catch(err => {
+                    alert('Error al dar de baja: ' + err.message);
+                });
+            } else {
+                if (currentRoute.participants) {
+                    currentRoute.participants = currentRoute.participants.filter(p => p.id !== existingId);
                     localStorage.setItem('club_routes', JSON.stringify(routes));
                     renderAll();
-                    closeRegisterModal();
-                    alert('Has cancelado tu asistencia correctamente.');
                 }
+                finishLocalCleanup();
+                closeRegisterModal();
+                alert('Has cancelado tu asistencia correctamente.');
             }
         }
 
-        function loginAdmin() {
+        async function loginAdmin() {
+            const alertBox = document.getElementById('login-alert');
+            if (!useCloud || !auth) {
+                alertBox.innerHTML = `<div class="alert alert-error">Sin conexión con Firebase. Revisa tu conexión e inténtalo de nuevo.</div>`;
+                return;
+            }
+            const email = document.getElementById('admin-email').value.trim();
             const pass = document.getElementById('admin-pass').value;
-            if (pass === 'admin123') {
-                isAdminLoggedIn = true;
-                localStorage.setItem('admin_logged', 'true');
-                document.getElementById('login-alert').innerHTML = '';
-                showAdminPanelContent();
-                renderAdminRoutesList();
-                renderGallery();
-            } else {
-                document.getElementById('login-alert').innerHTML = `<div class="alert alert-error">Contraseña incorrecta (admin123).</div>`;
+            if (!email || !pass) {
+                alertBox.innerHTML = `<div class="alert alert-error">Introduce el correo y la contraseña del administrador.</div>`;
+                return;
+            }
+            try {
+                await auth.signInWithEmailAndPassword(email, pass);
+                alertBox.innerHTML = '';
+                document.getElementById('admin-pass').value = '';
+                // El resto (mostrar el panel, cargar contactos) lo hace el
+                // observador de estado de autenticación.
+            } catch (err) {
+                alertBox.innerHTML = `<div class="alert alert-error">Correo o contraseña incorrectos.</div>`;
             }
         }
 
         function logoutAdmin() {
-            isAdminLoggedIn = false;
-            localStorage.setItem('admin_logged', 'false');
-            document.getElementById('admin-login-wrapper').style.display = 'block';
-            document.getElementById('admin-panel-content').style.display = 'none';
-            document.getElementById('admin-gallery-controls').style.display = 'none';
+            if (auth) auth.signOut();
             document.getElementById('admin-pass').value = '';
-            renderAll();
-            renderGallery();
+            // El observador de estado de autenticación vuelve a mostrar el
+            // formulario de acceso y oculta el panel.
         }
 
         function showAdminPanelContent() {
@@ -1983,7 +2197,8 @@
                         alert("Error al actualizar la ruta: " + err.message);
                     });
                 } else {
-                    routeData.participants = [];
+                    // En la nube los apuntes viven en subcolecciones propias;
+                    // el documento de la ruta no lleva participantes.
                     db.collection("routes").add(routeData).then(() => {
                         resetRouteForm();
                         document.getElementById('route-form-alert').innerHTML = `<div class="alert alert-success">✅ Ruta creada y guardada con éxito.</div>`;
@@ -2055,11 +2270,27 @@
             }
         }
 
+        // Borra los apuntes y contactos de una ruta. Firestore no borra las
+        // subcolecciones al borrar el documento, así que hay que hacerlo a
+        // mano. Límite de 500 documentos por lote: las rutas del grupo están
+        // muy por debajo, pero si una ruta superara esa cifra habría que
+        // paginar los borrados.
+        async function deleteRouteSubcollections(routeId) {
+            for (const sub of ['signups', 'contacts']) {
+                const snapshot = await db.collection('routes').doc(routeId).collection(sub).get();
+                if (snapshot.empty) continue;
+                const batch = db.batch();
+                snapshot.docs.forEach(doc => batch.delete(doc.ref));
+                await batch.commit();
+            }
+        }
+
         async function deleteRoute(id) {
             if (!isAdminLoggedIn) return;
             if (!confirm('¿Estás seguro de que quieres eliminar esta ruta definitivamente?')) return;
             try {
                 if (useCloud) {
+                    await deleteRouteSubcollections(id);
                     await db.collection("routes").doc(id).delete();
                 }
                 routes = routes.filter(r => r.id !== id);
@@ -2077,6 +2308,9 @@
             try {
                 if (useCloud) {
                     const snapshot = await db.collection("routes").get();
+                    for (const doc of snapshot.docs) {
+                        await deleteRouteSubcollections(doc.id);
+                    }
                     const batch = db.batch();
                     snapshot.docs.forEach(doc => batch.delete(doc.ref));
                     await batch.commit();
@@ -2104,7 +2338,8 @@
 
             container.innerHTML = routes.map(route => {
                 let isPast = new Date(route.date) < now;
-                let participantsList = route.participants || [];
+                let participantsList = getRouteSignups(route);
+                ensureContactsListener(route.id);
                 let safeTitle = (route.title || '').replace(/'/g, "\\'");
 
                 return `
@@ -2135,19 +2370,26 @@
                                 ${participantsList.length === 0 ? '<p style="font-size: 0.85rem; color: var(--text-light);">Sin participantes.</p>' : 
                                     participantsList.map(p => {
                                         let statusClass = p.status === 'confirmed' ? 'confirmed' : (p.status === 'pending' ? 'pending' : 'denied');
-                                        let insuranceBadge = p.insurance ? 
-                                            `<span class="badge badge-insurance-yes">Seguro SÍ</span>` : 
+                                        let insuranceBadge = p.insurance ?
+                                            `<span class="badge badge-insurance-yes">Seguro SÍ</span>` :
                                             `<span class="badge badge-insurance-no">Seguro NO</span>`;
-                                        
-                                        let cleanPhone = (p.phone || '').replace(/[^0-9]/g, '');
+
+                                        // Nombre y teléfono viven en la subcolección
+                                        // privada "contacts"; sin nube vienen del
+                                        // propio apunte local.
+                                        const contact = getRouteContact(route.id, p.id);
+                                        const displayName = contact ? contact.name : (p.name || '…');
+                                        const displayPhone = contact ? contact.phone : (p.phone || '');
+
+                                        let cleanPhone = (displayPhone || '').replace(/[^0-9]/g, '');
                                         if (cleanPhone.length === 9) cleanPhone = '34' + cleanPhone;
-                                        let waBtn = cleanPhone ? `<a href="https://wa.me/${cleanPhone}" target="_blank" style="color: var(--whatsapp-dark); text-decoration: none; font-weight: bold; font-size: 0.8rem;">📱 ${p.phone}</a>` : '<span style="color:#888; font-size:0.8rem;">Sin tlf</span>';
+                                        let waBtn = cleanPhone ? `<a href="https://wa.me/${cleanPhone}" target="_blank" style="color: var(--whatsapp-dark); text-decoration: none; font-weight: bold; font-size: 0.8rem;">📱 ${displayPhone}</a>` : '<span style="color:#888; font-size:0.8rem;">Sin tlf</span>';
 
                                         return `
                                             <div class="participant-item ${statusClass}" style="flex-direction: column; align-items: stretch; gap: 0.4rem; padding: 0.5rem;">
                                                 <div style="display: flex; justify-content: space-between; align-items: center;">
                                                     <div>
-                                                        <strong>${p.name}</strong> ${p.hasCar ? `<span class="badge badge-car">🚗 +${p.carSeats} (${p.carZone || ''})</span>` : ''}<br>${waBtn}
+                                                        <strong>${displayName}</strong> ${p.hasCar ? `<span class="badge badge-car">🚗 +${p.carSeats} (${p.carZone || ''})</span>` : ''}<br>${waBtn}
                                                     </div>
                                                     <div style="display: flex; align-items: center; gap: 0.4rem;">
                                                         ${insuranceBadge}
@@ -2182,25 +2424,39 @@
 
         function changeParticipantStatus(routeId, participantId, newStatus) {
             if (!isAdminLoggedIn) return;
+            if (useCloud) {
+                db.collection('routes').doc(routeId).collection('signups').doc(participantId)
+                    .update({ status: newStatus })
+                    .catch(err => alert('Error al cambiar el estado: ' + err.message));
+                return;
+            }
             const route = routes.find(r => r.id === routeId);
             if (route && route.participants) {
                 const part = route.participants.find(p => p.id === participantId);
                 if (part) {
                     part.status = newStatus;
-                    updateRouteParticipants(routeId, route.participants);
+                    localStorage.setItem('club_routes', JSON.stringify(routes));
+                    renderAll();
                 }
             }
         }
 
         function toggleParticipantInsurance(routeId, participantId, hasInsurance) {
             if (!isAdminLoggedIn) return;
+            if (useCloud) {
+                db.collection('routes').doc(routeId).collection('signups').doc(participantId)
+                    .update({ insurance: hasInsurance, status: hasInsurance ? 'confirmed' : 'pending' })
+                    .catch(err => alert('Error al cambiar el seguro: ' + err.message));
+                return;
+            }
             const route = routes.find(r => r.id === routeId);
             if (route && route.participants) {
                 const part = route.participants.find(p => p.id === participantId);
                 if (part) {
                     part.insurance = hasInsurance;
                     part.status = hasInsurance ? 'confirmed' : 'pending';
-                    updateRouteParticipants(routeId, route.participants);
+                    localStorage.setItem('club_routes', JSON.stringify(routes));
+                    renderAll();
                 }
             }
         }
@@ -2208,24 +2464,19 @@
         function removeParticipant(routeId, participantId) {
             if (!isAdminLoggedIn) return;
             if (confirm('¿Eliminar asistente?')) {
+                if (useCloud) {
+                    const batch = db.batch();
+                    batch.delete(db.collection('routes').doc(routeId).collection('signups').doc(participantId));
+                    batch.delete(db.collection('routes').doc(routeId).collection('contacts').doc(participantId));
+                    batch.commit().catch(err => alert('Error al eliminar asistente: ' + err.message));
+                    return;
+                }
                 const route = routes.find(r => r.id === routeId);
                 if (route && route.participants) {
-                    const updatedList = route.participants.filter(p => p.id !== participantId);
-                    updateRouteParticipants(routeId, updatedList);
+                    route.participants = route.participants.filter(p => p.id !== participantId);
+                    localStorage.setItem('club_routes', JSON.stringify(routes));
+                    renderAll();
                 }
-            }
-        }
-
-        function updateRouteParticipants(routeId, participantsList) {
-            if (useCloud) {
-                db.collection("routes").doc(routeId).set({
-                    participants: participantsList
-                }, { merge: true });
-            } else {
-                const route = routes.find(r => r.id === routeId);
-                if (route) route.participants = participantsList;
-                localStorage.setItem('club_routes', JSON.stringify(routes));
-                renderAll();
             }
         }
 
@@ -2256,8 +2507,28 @@
                 return;
             }
 
+            const participantId = 'p_' + Date.now();
+
+            if (useCloud) {
+                // Los apuntes creados por el administrador quedan a su nombre
+                // hasta que la persona los reclame editando su inscripción.
+                const batch = db.batch();
+                batch.set(
+                    db.collection('routes').doc(routeId).collection('signups').doc(participantId),
+                    { ownerUid: myUid, status, insurance, hasCar: false, carSeats: 0, carZone: '', createdAt: firebase.firestore.FieldValue.serverTimestamp() }
+                );
+                batch.set(
+                    db.collection('routes').doc(routeId).collection('contacts').doc(participantId),
+                    { ownerUid: myUid, name, phone }
+                );
+                batch.commit()
+                    .then(() => closeAdminParticipantModal())
+                    .catch(err => alert('Error al guardar participante: ' + err.message));
+                return;
+            }
+
             const newParticipant = {
-                id: 'p_' + Date.now(),
+                id: participantId,
                 name,
                 phone,
                 status,
@@ -2269,8 +2540,9 @@
 
             const route = routes.find(r => r.id === routeId);
             if (route) {
-                const updatedList = [...(route.participants || []), newParticipant];
-                updateRouteParticipants(routeId, updatedList);
+                route.participants = [...(route.participants || []), newParticipant];
+                localStorage.setItem('club_routes', JSON.stringify(routes));
+                renderAll();
                 closeAdminParticipantModal();
             }
         }
